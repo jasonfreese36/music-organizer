@@ -35,14 +35,23 @@ def load_profiles(items,folder):
     overrides,covers,selections={},{},{}
     for root,document in loaded.items():
         members=[i for i in items if i.source_root==root]
-        for runtime,local in edit_keys(members).items():
+        keys = edit_keys(members)
+        legacy = defaultdict(set)
+        for local in keys.values():
+            legacy[local.rsplit("|", 4)[0]].add(local)
+        for runtime,local in keys.items():
             for field,target in (("tags",overrides),("covers",covers),("selections",selections)):
-                if local in document.get(field,{}):target[runtime]=document[field][local]
+                values = document.get(field, {})
+                old = local.rsplit("|", 4)[0]
+                if local in values:
+                    target[runtime] = values[local]
+                elif len(legacy[old]) == 1 and old in values:
+                    target[runtime] = values[old]
     updated=[]
     for item in items:
         edits=loaded[item.source_root].get("tracks",{}).get(str(item.rel),{})
         if not isinstance(edits,dict):edits={}
-        updated.append(replace(item,tags=item.tags|edits,edits=edits))
+        updated.append(replace(item,edits=edits))
     return updated,overrides,covers,selections
 
 
@@ -55,6 +64,7 @@ def save_profiles(items,folder,overrides,covers,selections):
         for field,values in (("tags",overrides),("covers",covers),("selections",selections)):
             saved=dict(document.get(field,{}))
             for runtime,local in keys.items():
+                saved.pop(local.rsplit("|", 4)[0], None)
                 saved.pop(local,None)
                 if runtime in values:saved[local]=values[runtime]
             document[field]=saved
@@ -62,5 +72,5 @@ def save_profiles(items,folder,overrides,covers,selections):
         for item in members:
             saved.pop(str(item.rel),None)
             if item.edits:saved[str(item.rel)]=item.edits
-        document.update(schema=2,tracks=saved)
+        document.update(schema=3,tracks=saved)
         write_atomic(profile_path(root,folder),json.dumps(document,ensure_ascii=False,indent=2).encode("utf-8"))

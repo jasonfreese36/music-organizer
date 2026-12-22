@@ -48,6 +48,7 @@ class LookupPanel(ctk.CTkFrame):
         context = ctk.CTkFrame(self, fg_color="transparent")
         context.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 13))
         label(context, variable=self.context_title, size=13, color=color('#817994'), wraplength=820, justify="left").pack(side="left")
+        button(context,tr("放弃草稿"),self.discard,width=110).pack(side="right",padx=6)
         button(context, tr('选择专辑'), lambda:self.app.show_page("library"), width=95).pack(side="right")
         query = card(self)
         query.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 15))
@@ -121,7 +122,7 @@ class LookupPanel(ctk.CTkFrame):
 
     def set_context(self,items):
         keys=list(dict.fromkeys(infer_track(i).edit_key for i in items))
-        if keys==self.keys and items:
+        if keys==self.keys and items and [i.path for i in items]==[i.path for i in self.items]:
             return
         if self.search_busy:
             self.app.cancel.stop()
@@ -331,11 +332,20 @@ class LookupPanel(ctk.CTkFrame):
             self.cover_caption.set(tr('封面：{0}  ·  {1}  ·  {2}').format(name, r.get('date', ''), r.get('album', '')))
         else:self.cover_caption.set(tr('封面：本地优先 / 自动匹配'))
 
+    def discard(self):
+        items = list(self.items)
+        self.set_context([])
+        self.set_context(items)
+        self.app.show_page("library")
+
     def clear_choices(self):
         self.tag_pick,self.cover_pick=None,None;self.dirty=True;self._choices_changed()
 
     def apply(self):
         if not self.items or self.app.busy:return
+        if not {i.path for i in self.items}.issubset({i.path for i in self.app.items}):
+            self.set_context([])
+            return
         chosen={}
         if self.tag_pick:chosen['metadata']=copy.deepcopy(self.tag_pick)
         if self.cover_pick:chosen['cover']=copy.deepcopy(self.cover_pick)
@@ -345,15 +355,12 @@ class LookupPanel(ctk.CTkFrame):
                 self.app.cover_overrides.pop(key,None)
             if chosen:self.app.selections[key]=copy.deepcopy(chosen)
             else:self.app.selections.pop(key,None)
-            if self.tag_pick:self.app.overrides.pop(key,None)
-        if self.tag_pick:
-            from dataclasses import replace
-            members={i.rel for i in self.items}
-            self.app.items=[replace(i,edits={}) if i.rel in members else i for i in self.app.items]
+            # Explicit field edits remain locked across release changes.
         self.app._save_profile();self.app._show_items()
-        index=next((n for n,i in enumerate(self.app.items) if i.rel==self.items[0].rel),None)
-        if index is not None and self.app.preview.exists(str(index)):
-            self.app.preview.selection_set(str(index));self.app._selection()
+        index=next((n for n,i in enumerate(self.app.items) if i.path==self.items[0].path),None)
+        if index is not None:
+            from workspace_ui import select_item
+            select_item(self.app,index)
         self.app.status.set(tr('所选标签与封面已加入预览，整理时应用到此专辑。'))
         self.message.set(tr('已保存选择。可继续比较，或返回曲库开始整理。'))
         self.dirty=False;self.refresh_buttons()

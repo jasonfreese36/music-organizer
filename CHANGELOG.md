@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 — 2026-12-22
+
+### English
+
+- Review the processing scope, expected paths, device overrides, unresolved conflicts and approximate audio size before starting a GUI job. Scan without a destination. Choose all files, filtered results, one album or one track.
+- Keep rule drafts separate from saved rules. Isolate release choices and locked fields across physical folders, years and artists. Preserve unambiguous legacy corrections.
+- Share release grouping, order and path decisions between planning and writing. Isolate incompatible conversion parameters per track. Merge verified duplicate inputs in source order and skip replacement of unchanged managed audio.
+- Cache ordinary scan metadata in SQLite. Page through the complete library, plan and results. Filter errors and retry them from the current scan or inspect a previous run CSV.
+
+### 中文
+
+- 先扫描，再按全库、筛选结果、专辑或单曲检查整理计划。写入前查看目标路径、设备调整、同名冲突和粗估体积。
+- 新规则先试算再保存。手动修改按来源和发行隔离，旧版能唯一对应的修订继续沿用。
+- 预览与执行共用分组、排序和路径逻辑。转换参数冲突按曲目报告，已核实的重复音频按来源顺序合并，未变化的目标音轨跳过替换。
+- 增加常规音频扫描缓存、完整分页、失败项筛选与重试、历史 CSV 查看。
+
 ## 1.5.0 — 2026-11-17
 
 - Organize multiple source folders in one run. Add, remove and reorder sources in the GUI, or repeat `--source` in the CLI. Reject nested sources and validate every source against outputs and device archives.

@@ -81,9 +81,13 @@ def main():
                     http.close()
             if args.scan or args.organize or args.preview:
                 from inventory import scan
-                if not args.source or not args.dest:
-                    raise ValueError("--source and --dest are required")
-                source, dest = validated_sources(args.source, args.dest)
+                if not args.source or (args.organize and not args.dest):
+                    raise ValueError("--source is required; --organize also needs --dest")
+                from model import source_roots
+                source = source_roots(args.source)
+                dest = args.dest
+                if args.organize:
+                    source, dest = validated_sources(source, dest)
                 if args.report and any(args.report.resolve().is_relative_to(root) for root in source):
                     report_allowed=False
                     raise ValueError(tr('诊断报告不能写入源文件夹'))
@@ -96,7 +100,7 @@ def main():
                     result["organize"] = Organizer(source, dest, items, settings, tools, cancel).run()
                 if args.preview:
                     from preview import preview_rows
-                    result["preview"]=preview_rows(items,settings)
+                    result["preview"]=preview_rows(items,settings,dest=dest)
         except Exception as exc:
             result["error"] = str(exc)
             result["traceback"] = traceback.format_exc()

@@ -20,7 +20,7 @@ from platform_formats import ENCRYPTED_EXTS
 
 
 APP_NAME = "Music Organizer"
-VERSION = "1.5.0"
+VERSION = "2.0.0"
 ALBUMS = "Albums"
 ARCHIVES = "Disc Archives"
 REVIEW = "Needs Review"
@@ -303,7 +303,7 @@ class Track:
         return parent
 
     @property
-    def edit_key(self):
+    def legacy_key(self):
         # A mixed directory can contain several releases. Never apply one release's edits to all.
         local_group=self.source.rel.parent
         if DISC_FOLDER.match(local_group.name):local_group=local_group.parent
@@ -314,6 +314,16 @@ class Track:
             album = ("folder:"+str(self.source_group) if parent and parent.casefold() not in generic
                      and self.source.kind not in {"ncm","encrypted","iso"} else self.source.path.stem)
         return str(self.source_group) + "|" + match_name(album)
+
+    @property
+    def edit_key(self):
+        # Keep the identity anchored to original tags, independent of user edits.
+        src = self.source
+        tags = src.tags
+        artist = tags.get("albumartist") or tags.get("artist", "")
+        identity = (match_name(artist), year(tags.get("date")), match_name(tags.get("catalognumber")),
+                    "surround" if src.profile and src.profile.channels > 2 else "")
+        return self.legacy_key + "|" + "|".join(identity)
 
 
 @dataclass(frozen=True)

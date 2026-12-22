@@ -1,5 +1,6 @@
 """Exercise the real GUI in an isolated state directory for packaged-build QA."""
 import os
+import json
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,98 @@ def check_gui():
             for page in app.pages:
                 app.show_page(page);app.update()
             result.update(device_controls=True,archive_controls=True,model_constraints=True,light_and_dark=True)
+            from model import Item,Profile
+            from inventory import infer_track
+            from source_profiles import read_profile
+            from workspace_ui import select_item
+            rules=app.advanced.rules
+            rules.add()
+            assert rules.dirty and not app.custom_rules
+            assert rules.preview_rules()[0]["actions"]["format"]=="mp3"
+            assert not json.loads(app.config_path.read_text(encoding="utf-8"))["rules"]
+            rules.reload()
+            assert not rules.dirty and not app.custom_rules
+            rules.add()
+            rules.save_rule()
+            assert len(app.custom_rules)==1 and not rules.dirty
+            rules.remove()
+            def make(root,n,namespace=""):
+                name=Path("Mix")/f"{n:05}.flac"
+                return Item(root/name,name,10,0,"audio",Profile("flac",44100,2,16,100),
+                            {"album":"Test","artist":"Artist","title":f"Song {n}"},root=root,namespace=namespace)
+            x,y=make(a,1),make(b,1)
+            app.items=[x]
+            lookup=app.lookup_panel
+            lookup.set_context([x])
+            lookup.tag_pick={"album":"Picked in A"}
+            lookup.dirty=True
+            app.source.set(str(a))
+            assert not lookup.items and not lookup.dirty
+            lookup.set_context([y])
+            assert not lookup.tag_pick
+            from dataclasses import replace
+            x=make(a,1,"A")
+            y=replace(make(b,1,"B"),edits={"title":"Manual B"})
+            app.items=[x,y]
+            lookup.set_context([x])
+            lookup.tag_pick={"album":"Picked in A"}
+            lookup.dirty=True
+            lookup.apply()
+            assert app.items[1].edits=={"title":"Manual B"}
+            assert read_profile(b,Path(temp)/"MusicOrganizer"/"Profiles")["tracks"][str(y.rel)]["title"]=="Manual B"
+            app.items=[make(a,n) for n in range(6001)]
+            app._show_items()
+            select_item(app,6000)
+            assert app._selected()[0]==6000
+            app.filter.set("Song 6000")
+            assert len(app.library_pager.rows)==1
+            select_item(app,6000)
+            assert app._selected()[0]==6000
+            app.filter.set("")
+            app._invalidate_scan()
+            result.update(draft_rules=True,physical_source_isolation=True,paged_selection=True)
+            import wave
+            import time
+            def finish_task():
+                deadline=time.monotonic()+30
+                while app.busy and time.monotonic()<deadline:
+                    app.update()
+                    time.sleep(.01)
+                app.update()
+                assert not app.busy,app.status.get()
+            with wave.open(str(a/"One.wav"),"wb") as f:
+                f.setparams((2,2,44100,44100,"NONE","none"))
+                f.writeframes(bytes(44100*4))
+            (a/"Two.wav").write_bytes((a/"One.wav").read_bytes())
+            app.extra_sources=[]
+            app.source.set(str(a))
+            app.dest.set("")
+            app.online.set(False)
+            app.show_page("library")
+            app._scan()
+            finish_task()
+            assert len(app.items)==2,app.status.get()
+            dest=Path(temp)/"Reviewed"
+            app.dest.set(str(dest))
+            app.filter.set("One")
+            app.scope.set(tr("仅筛选结果"))
+            app._review()
+            finish_task()
+            assert not dest.exists()
+            dialog=app.grab_current()
+            assert dialog and dialog is not app,app.status.get()
+            from ui import ActionButton
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            launch=next(w for w in descendants(dialog) if isinstance(w,ActionButton) and w.cget("text")==tr("开始整理 · {0:,} 项").format(1))
+            assert launch.winfo_ismapped()
+            launch.invoke()
+            finish_task()
+            assert len(list(dest.rglob("*.flac")))==1 and app.results[0]["source"]=="One.wav",app.status.get()
+            assert len(app.result_pager.rows)==1
+            result["reviewed_scope_written"]=True
             captured=[];environments=[];original=subprocess.Popen
             def capture(command,**kwargs):
                 captured.append(command);environments.append(kwargs.get("env",{}))

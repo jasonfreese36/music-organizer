@@ -35,12 +35,15 @@ HELP = tr('v1.4 苹果设备与语言\n在高级设置 → 苹果设备中选择
 HELP = tr('v1.5 多源文件夹与音频精调\n点击来源栏的“管理来源”添加、移除或排序多个文件夹，应用后重新只读扫描。相同音频跨来源去重，手选资料按各来源保存。\n高级设置 → 音频精调提供 SoXR 精度、SWR 滤波、cutoff、噪声整形、增益余量与 DSD 高级处理。自定义 cutoff 开启后初始为 98%，新选项按需启用。\n相同设置重跑可复用输出；修改 DSP 设置后从源文件重建。首次处理默认值保持原样。\n\n') + HELP
 
 
+HELP = tr("v2.0 · 主界面选择范围，检查整理计划后再开始。数据源位于高级设置。规则草稿只用于试算，保存后才生效。运行记录可重试失败项。") + "\n\n" + HELP
+
+
 class App(ctk.CTk):
     def __init__(self):
         ctk.set_appearance_mode("light")
         super().__init__()
         self.title(tr('{0} · 音乐整理工具').format(APP_NAME))
-        self.scale = self.winfo_fpixels("1i") / 96
+        self.scale = ctk.ScalingTracker.get_widget_scaling(self)
         width = min(1360, round(self.winfo_screenwidth()/self.scale)-48)
         height = min(920, round(self.winfo_screenheight()/self.scale)-70)
         self.geometry(f"{width}x{height}+24+24")
@@ -51,6 +54,8 @@ class App(ctk.CTk):
             pass
         self.events, self.cancel, self.thread = queue.Queue(), Cancel(), None
         self.items, self.results, self.overrides, self.cover_overrides = [], [], {}, {}
+        self.result_dest = ""
+        self.records_dir = None
         self.item_by_rel={}
         self.selections = {}
         self.network_results = {}
@@ -60,7 +65,6 @@ class App(ctk.CTk):
         self.dest = tk.StringVar()
         self.filter = tk.StringVar()
         self.status = tk.StringVar(value=tr('选择音乐源目录，开始只读扫描'))
-        self.count = tk.StringVar(value=tr('尚未扫描'))
         self.detail = tk.StringVar(value=tr('选中一条音轨查看标签和封面\n\n可在整理前更正专辑信息。'))
         self.progress_text = tk.StringVar(value=tr('准备就绪'))
         self.online, self.verify, self.sidecars = tk.BooleanVar(value=True), tk.BooleanVar(value=True), tk.BooleanVar(value=True)
@@ -92,7 +96,10 @@ class App(ctk.CTk):
         ctk.set_appearance_mode(self.appearance.get())
         self._styles()
         self._build()
-        self.source.trace_add("write",lambda *a:self._update_source_count())
+        self.source.trace_add("write",self._source_changed)
+        for key in ("output_profile","lossless_format","lossy_format","apple_quality","apple_archive_mode","ipod_model"):
+            self.advanced_values[key].trace_add("write",self._output_hint)
+        self._output_hint()
         self._update_source_count()
         for variable in (*self.tag_enabled.values(), *self.cover_enabled.values(), self.tag_priority, self.cover_priority):
             variable.trace_add("write", lambda *a:self._update_source_summary())
@@ -163,6 +170,59 @@ class App(ctk.CTk):
     def _source_paths(self):
         return ([self.source.get()] if self.source.get().strip() else [])+list(self.extra_sources)
 
+    def _source_changed(self, *_):
+        self._update_source_count()
+        if self.scanned_source or self.lookup_panel.items:
+            self._invalidate_scan()
+
+    def _invalidate_scan(self):
+        self.lookup_panel.set_context([])
+        self.scanned_source = None
+        self.items, self.item_by_rel = [], {}
+        self.overrides, self.selections, self.cover_overrides = {}, {}, {}
+        self.scope.set(tr("全部文件"))
+        self.category.set(tr("音乐文件"))
+        self.filter.set("")
+        self._show_items()
+        self.run_button.configure(state="disabled")
+        self.status.set(tr("来源已更新，请重新只读扫描"))
+
+    def _choose_preset(self, key):
+        fields = self.advanced_values
+        if key in ("ios","ipod","library"):
+            fields["output_profile"].set(key)
+        elif key == "custom":
+            self._output_settings()
+        else:
+            fields["output_profile"].set("library")
+            self.advanced.audio_preset(key)
+        self._output_hint()
+
+    def _output_settings(self):
+        self.show_page("settings")
+        self.advanced.tabs.set(tr("音频转换") if self.advanced_values["output_profile"].get()=="library" else tr("苹果设备"))
+
+    def _output_hint(self, *_):
+        fields=self.advanced_values
+        profile = fields["output_profile"].get()
+        self.preset_name.set(profile)
+        if profile=="library":
+            lossy=fields["lossy_format"].get()
+            lossless=fields["lossless_format"].get()
+            if lossless == lossy and lossy in ("aac","mp3"):
+                self.preset_name.set(lossy)
+            elif lossless!="flac" or lossy!="preserve":
+                self.preset_name.set("custom")
+            codecs=lossless.upper() if lossless==lossy else lossless.upper()+" · "+("MP3 / AAC" if lossy=="preserve" else lossy.upper())
+            self.output_hint.set(codecs+"  ·  "+tr("保留原盘"))
+        else:
+            from apple import device_policy
+            try:
+                policy=device_policy(self._settings_value())
+                self.output_hint.set(policy.name+" · "+("ALAC" if fields["apple_quality"].get()=="lossless" else policy.encode_codec.upper())+" · "+(tr("独立归档") if fields["apple_archive_mode"].get()=="separate" else tr("不另存原盘")))
+            except (ValueError,tk.TclError):
+                self.output_hint.set(tr("检查输出设置"))
+
     def _update_source_count(self):
         self.source_summary.set(tr('{0} 个源文件夹 · 合并整理到同一目标库').format(len(self._source_paths())))
 
@@ -195,7 +255,8 @@ class App(ctk.CTk):
         path = filedialog.askdirectory(title=tr('选择音乐源目录'), initialdir=self.source.get() or None)
         if path:
             self.source.set(path)
-            self.dest.set(str(Path(path).with_name(component(Path(path).name + "_Organized", 70))))
+            if not self.dest.get() and Path(path).name:
+                self.dest.set(str(Path(path).with_name(component(Path(path).name + "_Organized", 70))))
             self.items, self.scanned_source = [], None
             self.run_button.configure(state="disabled")
             self._show_items()
@@ -258,8 +319,8 @@ class App(ctk.CTk):
         show_plan(self)
 
     def _update_source_summary(self):
-        if hasattr(self,"source_summary"):
-            self.source_summary.set(tr('{0} 个标签源 · {1} 个封面源').format(sum((v.get() for v in self.tag_enabled.values())), sum((v.get() for v in self.cover_enabled.values()))))
+        if hasattr(self,"provider_summary"):
+            self.provider_summary.set(tr('{0} 个标签源 · {1} 个封面源').format(sum((v.get() for v in self.tag_enabled.values())), sum((v.get() for v in self.cover_enabled.values()))))
         if hasattr(self,"lookup_panel"):self.lookup_panel.refresh_buttons()
 
     def _test_sources(self, providers=None):
@@ -322,7 +383,10 @@ class App(ctk.CTk):
     def _open_lookup(self):
         if self.busy:return
         _,item=self._selected()
-        if item is not None:self.lookup_panel.set_context(self._album_items(item))
+        if item is None:
+            self.status.set(tr("请先选择音轨"))
+            return
+        self.lookup_panel.set_context(self._album_items(item))
         self.show_page("online")
 
     def _start(self, function, operation):
@@ -352,24 +416,43 @@ class App(ctk.CTk):
 
     def _scan(self):
         try:
-            from model import validated_sources
-            source, dest = validated_sources(self._source_paths(), self.dest.get())
-            settings = self._settings_value()
+            from model import source_roots
+            source = source_roots(self._source_paths())
+            settings = Settings(workers=self.workers.get(),platform_key_file=self.advanced_values["platform_key_file"].get())
         except Exception as exc:
             messagebox.showerror(tr('无法扫描'), str(exc), parent=self)
             return
-        self.items, self.results, self.scanned_source = [], [], None
+        self._invalidate_scan()
+        self.results = []
+        self.result_pager.load([])
         self.result_tree.delete(*self.result_tree.get_children())
-        self._show_items()
 
         def perform():
             tools = Tools()
             tools.verify(self.cancel)
-            items, skipped = scan(source, tools, self.cancel, settings.workers, self._emit,settings=settings)
+            items, skipped = scan(source, tools, self.cancel, settings.workers, self._emit,settings=settings,cache_path=state_dir()/"Inventory.sqlite")
             self._emit("scanned", (source, items, skipped))
         self._start(perform, tr('正在只读扫描，源目录不会改动'))
 
-    def _run(self):
+    def _review(self):
+        if self.busy or not self.scanned_source:return
+        from advanced_ui import show_plan
+        from workspace_ui import scope_items
+        mode = self.scope.get()
+        items = tuple(self.items)
+        if mode != tr("全部文件"):
+            if mode == tr("仅筛选结果"):
+                selected = [self.items[r[0]] for r in self.library_pager.rows]
+            else:
+                _,item=self._selected()
+                selected = (self._album_items(item) if mode == tr("仅选中专辑") else [item]) if item else []
+            items = scope_items(items, {str(i.library_rel) for i in selected})
+        if not items:
+            self.status.set(tr("当前范围没有可处理的音轨，请检查筛选或选择。"))
+            return
+        show_plan(self,items,True)
+
+    def _run(self, reviewed_items, reviewed_settings):
         if not self.advanced.rules.commit_pending():
             self.show_page("settings");self.advanced.tabs.set(tr('条件规则'));return
         try:
@@ -377,14 +460,18 @@ class App(ctk.CTk):
             source, dest = validated_sources(self._source_paths(), self.dest.get())
             if source != self.scanned_source:
                 raise ValueError(tr('源目录已改变，请先重新扫描'))
-            if self.lookup_panel.dirty and self.lookup_panel.items:self.lookup_panel.apply()
             settings = self._settings_value()
-            items = tuple(self.items)
+            if settings != reviewed_settings:
+                raise ValueError(tr("设置已变化，请重新检查计划。"))
+            items = tuple(reviewed_items)
             overrides, cover_overrides, selections = dict(self.overrides), dict(self.cover_overrides), dict(self.selections)
         except Exception as exc:
             messagebox.showerror(tr('无法开始'), str(exc), parent=self)
             return
         self.results = []
+        self.result_dest = dest
+        self.result_filter.set(tr("全部结果"))
+        self.result_pager.load(self.results)
         self.result_tree.delete(*self.result_tree.get_children())
         self.notebook.select(1)
 
@@ -434,39 +521,14 @@ class App(ctk.CTk):
         self.cancel_button.configure(state="disabled")
 
     def _show_items(self):
-        if not hasattr(self, "preview"):
-            return
-        self.preview.delete(*self.preview.get_children())
-        query = self.filter.get().strip().casefold()
-        shown = 0
-        relevant = [i for i in self.items if i.kind in {"audio","ncm","encrypted","iso","cue"}]
-        for index, item in enumerate(self.items):
-            if item.kind not in {"audio","ncm","encrypted","iso","cue"}:
-                continue
-            tags = self.effective_tags(item)
-            if query:
-                from model import match_name
-                corpus=str(item.library_rel)+" "+" ".join(tags.values())
-                if query not in corpus.casefold() and match_name(query) not in match_name(corpus):continue
-            self.preview.insert("", "end", iid=str(index), values=(tags.get("title", item.path.name), tags.get("artist", ""),
-                                tags.get("album", item.rel.parent.name), item.profile.codec.upper() if item.profile else item.crypto.get("name",item.kind.upper()),
-                                tr('已选') if self.selections.get(infer_track(item).edit_key,{}).get('cover') or self.cover_overrides.get(infer_track(item).edit_key) else tr('有') if item.has_cover else tr('待查')),tags=("stripe",) if shown%2 else ())
-            shown += 1
-            if shown >= 6000:
-                break
-        self.count.set(tr('{0:,} 个音频/原盘项目  ·  {1:.2f} GB').format(len(relevant), sum((i.size for i in self.items)) / 1024 ** 3) + (tr('  ·  预览前 6,000 条，可筛选') if shown >= 6000 else ""))
-        if hasattr(self,"summary_files"):
-            self.summary_files.set(f"{len(relevant):,}")
-            groups={(self.effective_tags(i).get('albumartist',''),self.effective_tags(i).get('album','')) for i in relevant}
-            self.summary_albums.set(f"{len(groups):,}")
-            size=sum(i.size for i in self.items)
-            self.summary_size.set(f"{size/1024**3:.2f} GB" if size>=1024**3 else f"{size/1024**2:.1f} MB")
-            if relevant:self.empty_state.place_forget()
-            else:self.empty_state.place(relx=.5,rely=.5,anchor="center")
+        from workspace_ui import library_rows
+        library_rows(self)
 
     def _selected(self):
-        values = self.preview.selection()
-        return (int(values[0]), self.items[int(values[0])]) if values else (None, None)
+        selected = self.preview.selection()
+        if not selected:return None,None
+        index = self.library_pager.rows[int(selected[0])][0]
+        return index,self.items[index]
 
     def _selection(self, event=None):
         index, item = self._selected()
@@ -519,8 +581,15 @@ class App(ctk.CTk):
     def _open_result(self, event=None):
         selected = self.result_tree.selection()
         if selected:
-            result = self.results[int(selected[0])]
-            self._open(Path(self.dest.get()) / result["target"])
+            result = self.result_pager.rows[int(selected[0])]
+            if result.get("target"):
+                self._open(Path(self.result_dest) / result["target"])
+            elif result.get("source") in self.item_by_rel:
+                from workspace_ui import select_item
+                self.show_page("library")
+                self.category.set(tr("音乐文件"))
+                self.filter.set("")
+                select_item(self,self.item_by_rel[result["source"]])
 
     def _log(self, text):
         self.log.configure(state="normal")
@@ -583,16 +652,24 @@ class App(ctk.CTk):
                     self.progress_text.set(tr('扫描完成'))
                     for path, issue in skipped:
                         self._log(tr('跳过 · {0} · {1}').format(path, issue))
-                elif kind == "result":
-                    index = len(self.results)
+                elif kind == "plan_ready":
+                    from advanced_ui import display_plan
+                    display_plan(self,*value)
+                elif kind in ("result","track_error"):
+                    if kind == "track_error":
+                        value=dict(status="error",source=value["source"],issues=value["phase"]+" · "+value["error"],target="")
                     self.results.append(value)
-                    labels = {"written":tr('已写入'),"reused":tr('已复用'),"converted":tr('已转换'),"duplicate":tr('已去重')}
-                    if index < 10000:
-                        self.result_tree.insert("", "end", iid=str(index), values=(labels.get(value["status"], value["status"]), value["title"], value["album"], value["target"], value["issues"],value['metadata_source'],value['cover_source']),tags=("stripe",) if index%2 else ())
+                    if len(self.results) == 1 or len(self.results)%100 == 0:
+                        from workspace_ui import refresh_results
+                        refresh_results(self)
                 elif kind == "summary":
                     label = {"completed": tr('整理完成'), "completed_with_errors": tr('整理完成，部分项目失败'), "cancelled": tr('已停止'), "failed": tr('任务失败')}.get(value["status"], value["status"])
-                    changed=tr(' · 转换 {0}').format(value.get('converted', 0)) if value.get('converted') else ""
-                    self.status.set(tr('{0} · 新增 {1} · 复用 {2}{3} · 去重 {4} · 有提示 {5} · 错误 {6} · {7:.1f} 秒').format(label, value['written'], value['reused'], changed, value['duplicates'], value['tracks_with_issues'], value['errors'], value['elapsed_seconds']))
+                    from workspace_ui import refresh_results
+                    self.records_dir = Path(value["records_root"])/"Library Records"
+                    refresh_results(self)
+                    self.status.set(tr("{0} · 输出 {1} · 新增 {2} · 未改动 {3} · 更新 {4} · 移动 {5} · 转换 {6} · 合并 {7} · 失败 {8}").format(
+                        label,value["unique_outputs"],value["written"],value["unchanged"],value["updated"],
+                        value["moved"],value["converted"],value["duplicates"],value["errors"]))
                     self.progress_text.set(tr('报告目录：')+value.get("records_root",self.dest.get()))
                     self.progress.configure(value=100 if value["status"].startswith("completed") else 0)
                     self._log(self.status.get())
@@ -605,6 +682,7 @@ class App(ctk.CTk):
                         self.cover_overrides[group] = str(path)
                         if group in self.selections:self.selections[group].pop('cover',None)
                     self._save_profile()
+                    self._show_items()
                     self._selection()
                     self.status.set(tr('封面已加入预览配置；整理时将内嵌整张专辑。'))
                 elif kind == "toolcheck":

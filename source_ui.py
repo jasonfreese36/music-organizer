@@ -69,9 +69,9 @@ class SourceManager(ctk.CTkToplevel):
         if paths!=app._source_paths():
             if app.items:app._save_profile()
             app.source.set(paths[0]);app.extra_sources=paths[1:]
-            if not app.dest.get():
+            if not app.dest.get() and Path(paths[0]).name:
                 first=Path(paths[0]);app.dest.set(str(first.with_name(component(first.name+"_Organized",70))))
-            app.items,app.scanned_source=[],None
+            app._invalidate_scan()
             app.overrides,app.cover_overrides,app.selections={},{},{}
             app._update_source_count();app.run_button.configure(state="disabled");app._show_items();app._save()
             app.status.set(tr('来源已更新，请重新只读扫描'))

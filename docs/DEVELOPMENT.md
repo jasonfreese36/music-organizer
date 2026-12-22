@@ -37,6 +37,7 @@ These integration tests generate their own audio in fresh output directories. Th
 .\.venv\Scripts\python.exe test_e2e.py --root test-output/e2e
 .\.venv\Scripts\python.exe test_advanced.py --root test-output/advanced
 .\.venv\Scripts\python.exe test_multisource.py --root test-output/multisource
+.\.venv\Scripts\python.exe test_workflow.py --root test-output/workflow
 .\.venv\Scripts\python.exe test_audio_dsp.py --root test-output/audio-dsp
 .\.venv\Scripts\python.exe test_platforms.py --root test-output/platforms
 .\.venv\Scripts\python.exe test_apple.py --root test-output/apple

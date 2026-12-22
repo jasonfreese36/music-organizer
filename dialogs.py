@@ -48,19 +48,28 @@ def edit(app):
         entry=ctk.CTkEntry(form,textvariable=variable,height=35,corner_radius=8,fg_color=color('#F7F5FB'),border_color=LINE,font=(FONT,13))
         entry.grid(row=row,column=1,sticky="ew",pady=6,padx=(0,5))
         if item.kind!='audio' and key not in album_keys:entry.configure(state='disabled')
-    label(frame,tr('专辑资料应用到同组音轨。曲名与轨序只更正当前音轨。'),size=11,color=MUTED,wraplength=460,justify="left").pack(anchor="w",padx=26,pady=(0,15))
+    label(frame,tr('专辑字段影响 {0} 项，曲名和轨序只改当前音轨。清空已修改字段可解除锁定。').format(len(app._album_items(item))),size=11,color=MUTED,wraplength=460,justify="left").pack(anchor="w",padx=26,pady=(0,15))
     actions=ctk.CTkFrame(frame,fg_color="transparent");actions.pack(fill="x",padx=26,pady=(0,24))
     def save():
         for field in ('tracknumber','discnumber'):
             value=variables[field].get().strip()
             if value and not number(value)[0]:
                 messagebox.showerror(tr('编号格式无效'),tr('轨序与碟序请填写 1 或 1/12 这样的编号。'),parent=dialog);return
-        app.overrides[track.edit_key]={k:v.get().strip() for k,v in variables.items() if k in album_keys and v.get().strip()}
-        if item.kind=='audio':
-            edits=item.edits|{k:v.get().strip() for k,v in variables.items() if k not in album_keys and v.get().strip()}
-            app.items[index]=dataclasses.replace(item,tags=item.tags|edits,edits=edits)
+        changed = {k:v.get().strip() for k,v in variables.items() if v.get().strip()!=current.get(k,"")}
+        album = dict(app.overrides.get(track.edit_key, {}))
+        edits = dict(item.edits)
+        for key, value in changed.items():
+            target = album if key in album_keys else edits
+            if value:
+                target[key] = value
+            else:
+                target.pop(key, None)
+        app.overrides[track.edit_key] = album
+        if item.kind == "audio":
+            app.items[index] = dataclasses.replace(item, edits=edits)
         app._save_profile();app._show_items()
-        if app.preview.exists(str(index)):app.preview.selection_set(str(index));app._selection()
+        from workspace_ui import select_item
+        select_item(app,index)
         dialog.destroy()
     button(actions,tr('保存到预览'),save,primary=True,width=136).pack(side="right")
     button(actions,tr('取消'),dialog.destroy,width=80).pack(side="right",padx=10)
@@ -84,7 +93,7 @@ def cover(app):
         for key in groups:
             app.cover_overrides[key]=str(target)
             if key in app.selections:app.selections[key].pop('cover',None)
-        app._save_profile();app._selection();app.status.set(tr('封面已加入预览，整理时内嵌到此专辑。'))
+        app._save_profile();app._show_items();app._selection();app.status.set(tr('封面已加入预览，整理时内嵌到此专辑。'))
     def local():
         path=filedialog.askopenfilename(parent=dialog,title=tr('选择专辑封面'),filetypes=[(tr('封面图片'),"*.jpg *.jpeg *.png *.webp *.tif *.bmp"),(tr('所有文件'),"*.*")])
         if path:

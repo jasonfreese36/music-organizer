@@ -263,6 +263,9 @@ class AdvancedPanel(ctk.CTkFrame):
         w.pack(anchor="w",padx=22,pady=(0,20));self.app.setting_widgets.append(w)
 
     def audio_preset(self,key):
+        if self.app.advanced_values["output_profile"].get() != "library":
+            self.app.status.set(tr("请先切回常规曲库，再应用音频预设。"))
+            return
         defaults=Settings()
         fields=("lossless_format","lossy_format","reencode_lossy","recompress_flac","resample_mode","sample_rate","pcm_bits","channels","resampler","dither","flac_compression","mp3_mode","mp3_kbps","mp3_vbr")
         from audio_dsp import DSP_FIELDS
@@ -334,32 +337,102 @@ class AdvancedPanel(ctk.CTkFrame):
         except Exception as exc:messagebox.showerror(tr('无法导入配置'),str(exc),parent=self.app)
 
 
-def show_plan(app):
+def show_plan(app,items=None,executable=False):
     if app.busy:return
-    if not app.advanced.rules.commit_pending():return
+    from dataclasses import replace
+    from model import validated_sources
+    from apple import export_locations
+    from preview import preview_rows
     try:
-        settings=app._settings_value()
-        from preview import preview_rows
-        rows=preview_rows(app.items,settings,app.effective_tags)
-        if not rows:
-            app.status.set(tr('先只读扫描音乐目录，再在高级设置中预览规则与路径。'))
+        if executable and not app.advanced.rules.commit_pending():
+            app.show_page("settings")
+            app.advanced.tabs.set(tr("条件规则"))
             return
-    except Exception as exc:messagebox.showerror(tr('无法预览'),str(exc),parent=app);return
+        if executable and app.lookup_panel.dirty:
+            from ui import show_page as switch_page
+            switch_page(app,"online")
+            app.status.set(tr("请先应用或放弃当前发行选择，再检查计划。"))
+            return
+        settings=replace(app._settings_value(),rules=tuple(app.advanced.rules.preview_rules()))
+        dest=app.dest.get()
+        if executable:
+            roots,dest=validated_sources(app._source_paths(),dest)
+            if roots != app.scanned_source:raise ValueError(tr("源目录已改变，请先重新扫描"))
+            export_locations(roots,dest,settings)
+        items=tuple(app.items if items is None else items)
+        if not items:
+            app.status.set(tr("先只读扫描音乐目录，再在高级设置中预览规则与路径。"))
+            return
+        overrides,selections=dict(app.overrides),dict(app.selections)
+    except Exception as exc:
+        messagebox.showerror(tr("无法预览"),str(exc),parent=app)
+        return
+    def calculate():
+        rows=preview_rows(items,settings,overrides=overrides,selections=selections,dest=dest,cancel=app.cancel)
+        app.cancel.check()
+        app._emit("plan_ready",(rows,items,settings,executable))
+    app._start(calculate,tr("正在计算整理计划…"))
+
+
+def display_plan(app,rows,items,settings,executable):
+    from preview import action_label
+    from collections import Counter
+    if not rows or app.closing:
+        app.status.set(tr("当前范围没有可处理的音轨，请检查筛选或选择。"))
+        return
+    app.status.set(tr("计划已生成，尚未写入目标。"))
+    app.progress.configure(value=100)
+    app.progress_text.set(tr("检查整理计划"))
     dialog=ctk.CTkToplevel(app);dialog.title(tr('整理前预览 · 不写入文件'));dialog.geometry("1080x680");dialog.minsize(860,550);dialog.configure(fg_color=BG);dialog.transient(app)
+    dialog.grab_set()
     header=ctk.CTkFrame(dialog,fg_color="transparent");header.pack(fill="x",padx=24,pady=(22,14))
     label(header,tr('整理前预览'),size=23,bold=True).pack(side="left")
-    summary=CounterForPreview(rows)
+    summary=(tr('草稿试算 · ') if app.advanced.rules.dirty else '')+CounterForPreview(rows)
     label(header,summary,size=12,color=MUTED).pack(side="right")
-    label(dialog,tr('基于当前标签与已保存规则；在线补全及 NCM / 原盘 / CUE 展开后资料可能改变。不同音频版本与同名冲突将在实际写入时核对。'),size=11,color=MUTED,wraplength=1000,justify="left").pack(anchor="w",padx=24,pady=(0,14))
+    label(dialog,tr('在线补全和原盘展开可能改变路径。同名项目写入时校验。下方筛选只影响预览，执行范围以按钮数量为准。'),size=11,color=MUTED,wraplength=1000,justify="left").pack(anchor="w",padx=24,pady=(0,14))
+    counts=Counter(r["action"] for r in rows)
+    facts="   ·   ".join(f"{action_label(k)} {n:,}" for k,n in counts.items())
+    label(dialog,facts,size=12,bold=True,color=ACCENT,wraplength=980,justify="left").pack(anchor="w",padx=24,pady=(0,8))
+    size=sum(r.get("estimated_bytes",0) for r in rows)/1024**2
+    info=tr("播放文件粗估 {0:,.1f} MB · 去重前，不含待展开项目、归档和新增封面").format(size)
+    label(dialog,info,size=11,color=MUTED,wraplength=975).pack(anchor="w",padx=24,pady=(0,6))
+    label(dialog,tr("整理目标")+"   "+str(app.dest.get()),size=12,color=MUTED,wraplength=980).pack(anchor="w",padx=24,pady=(0,8))
     panel=card(dialog);panel.pack(fill="both",expand=True,padx=24,pady=(0,16))
-    table=tree(panel,[("source",tr('源文件'),220),("rule",tr('命中规则'),150),("conversion",tr('处理结果'),260),("target",tr('目标路径'),420),("note",tr('提示'),200)],app.scale)
-    for i,row in enumerate(rows[:3000]):table.insert("","end",values=[row[k] for k in ("source","rule","conversion","target","note")],tags=("stripe",) if i%2 else ())
+    table=tree(panel,[("action",tr('计划'),115),("source",tr('源文件'),220),("album",tr("专辑"),160),("rule",tr('命中规则'),150),("conversion",tr('处理结果'),260),("target",tr('目标路径'),420),("note",tr('提示'),200)],app.scale)
+    def detail(_event):
+        selection=table.selection()
+        if not selection:return
+        row=pager.rows[int(selection[0])]
+        messagebox.showinfo(action_label(row["action"]),"\n\n".join(str(row.get(k,"")) for k in ("source","rule","conversion","target","note") if row.get(k)),parent=dialog)
+    table.bind("<Double-1>",detail)
+    from workspace_ui import Pager
+    actions_parent=ctk.CTkFrame(dialog,fg_color="transparent")
+    pager=Pager(actions_parent,table,
+                lambda r:[action_label(r["action"]),r["source"],r.get("album",""),r["rule"],r["conversion"],r["target"],r["note"]])
+    actions_parent.pack(fill="x",padx=24)
+    pager.load(rows)
+    options={tr("全部文件"):None,**{action_label(k):k for k in counts}}
+    def show_choice(name):
+        key=options[name]
+        pager.load([r for r in rows if r["action"]==key] if key else rows)
+    ctk.CTkOptionMenu(actions_parent,values=list(options),command=show_choice,width=184,height=32,fg_color=TINT,text_color=INK,button_color=ACCENT).pack(side="left")
     actions=ctk.CTkFrame(dialog,fg_color="transparent");actions.pack(fill="x",padx=24,pady=(0,24))
-    label(actions,tr('只读预览')+(tr(' · 界面显示前 3,000 项，CSV 包含全部') if len(rows)>3000 else ""),size=11,color=MUTED).pack(side="left")
+    if executable:
+        def start():
+            dialog.destroy()
+            app._run(items,settings)
+        caption=tr("开始整理 · {0:,} 项").format(len(rows))
+        if counts["blocked"]:
+            caption=tr("处理兼容项 · {0:,} 项需修正").format(counts["blocked"])
+        launch=button(actions,caption,start,primary=True,width=216)
+        launch.pack(side="right",padx=(10,0))
+        if counts["blocked"]==len(rows):launch.configure(state="disabled")
+    else:
+        label(actions,tr("只读预览"),size=11,color=MUTED).pack(side="left")
     def export():
         path=filedialog.asksaveasfilename(parent=dialog,title=tr('导出路径与规则预览'),initialfile="Organization-Preview.csv",defaultextension=".csv",filetypes=[("CSV","*.csv")])
         if path:
-            write_atomic(Path(path),csv_bytes(["source","rule","conversion","target","note"],([r[k] for k in ("source","rule","conversion","target","note")] for r in rows)))
+            write_atomic(Path(path),csv_bytes(["source","rule","conversion","target","note","action","album","estimated_bytes"],([r.get(k,"") for k in ("source","rule","conversion","target","note","action","album","estimated_bytes")] for r in rows)))
             app.status.set(tr('预览已导出：')+path)
     button(actions,tr('导出全部 CSV'),export,width=140).pack(side="right",padx=(10,0))
     button(actions,tr('关闭'),dialog.destroy,width=90).pack(side="right")
@@ -369,6 +442,6 @@ def show_plan(app):
 
 
 def CounterForPreview(rows):
-    count=sum(bool(r["target"]) for r in rows)
-    rules=len({r["rule"] for r in rows if r["rule"] not in ("",tr('默认设置'),tr('展开后匹配'))})
+    count=len({r["target"].casefold() for r in rows if r["target"]})
+    rules=len({r["rule"] for r in rows if r["rule"] not in ("",tr('默认设置'),tr('展开后匹配'),tr('解密后匹配'))})
     return tr('{0:,} 项 · {1:,} 个路径 · 命中 {2} 条规则').format(len(rows), count, rules)

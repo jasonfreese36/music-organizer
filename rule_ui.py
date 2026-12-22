@@ -94,7 +94,8 @@ class RuleManager(ctk.CTkFrame):
         label(self.footer,variable=self.message,size=11,color=MUTED,wraplength=410,justify="left").pack(anchor="w",pady=(0,10))
         buttons=ctk.CTkFrame(self.footer,fg_color="transparent");buttons.pack(fill="x")
         button(buttons,tr('预览命中与路径'),app._preview_plan,width=150).pack(side="left")
-        self.save_button=button(buttons,tr('保存规则'),self.commit_pending,primary=True,width=125)
+        button(buttons,tr('撤销编辑'),self.reload,width=96).pack(side='left',padx=6)
+        self.save_button=button(buttons,tr('保存规则'),self.save_rule,primary=True,width=108)
         self.save_button.pack(side="right")
         self.reload()
 
@@ -102,15 +103,20 @@ class RuleManager(ctk.CTkFrame):
         if self.loading or self.index is None:return
         self.dirty=True;self.message.set(tr('有未保存的更改 · 点击保存规则，或直接预览。'))
 
-    def reload(self,selected=None):
+    def reload(self,selected=None,draft=None):
+        self.draft=draft
         self.loading=True;self.dirty=False;self.index=None
         self.list.delete(*self.list.get_children())
         for i,r in enumerate(self.app.custom_rules):self.list.insert("","end",iid=str(i),values=(tr('开') if r["enabled"] else tr('关'),f"{i+1:02d}  {r['name']}"),tags=("stripe",) if i%2 else ())
+        if draft is not None:
+            selected=len(self.app.custom_rules)
+            self.list.insert("","end",iid=str(selected),values=(tr('草稿'),draft["name"]))
         if selected is None and self.app.custom_rules:selected=0
         self.index=selected
         if selected is not None:self.list.selection_set(str(selected));self.list.see(str(selected))
         self.build_editor()
         self.loading=False
+        if draft is not None:self.changed()
 
     def select(self):
         if self.loading or self.app.busy:return
@@ -133,7 +139,7 @@ class RuleManager(ctk.CTkFrame):
             for name in EXAMPLES:button(self.editor,name,lambda n=name:self.add(n),width=390).pack(anchor="w",padx=16,pady=(0,10))
             self.save_button.configure(state="disabled");return
         self.save_button.configure(state="normal")
-        rule=self.app.custom_rules[self.index]
+        rule=self.draft or self.app.custom_rules[self.index]
         top=ctk.CTkFrame(self.editor,fg_color="transparent");top.pack(fill="x",padx=12,pady=(10,16))
         self.name=tk.StringVar(value=rule["name"]);self.enabled=tk.BooleanVar(value=rule["enabled"]);self.match=tk.StringVar(value=rule["match"])
         ctk.CTkEntry(top,textvariable=self.name,height=38,fg_color=color("#F7F6FB"),border_color=LINE,text_color=INK,font=(FONT,14)).pack(side="left",fill="x",expand=True,padx=(0,16))
@@ -180,33 +186,44 @@ class RuleManager(ctk.CTkFrame):
         self.condition_rows.remove(row);row.destroy();self.changed()
 
     def commit_pending(self):
-        if not self.dirty or self.index is None:return True
-        if self.app.busy:return False
-        try:
-            actions={}
-            for key,(variable,choices) in self.action_vars.items():
-                raw=variable.get()
-                value=next((v for v in choices.values() if str(v)==raw),raw)
-                if value!="inherit":actions[key]=value
-            rule=dict(name=self.name.get().strip(),enabled=self.enabled.get(),match=self.match.get(),
-                      conditions=[r.data() for r in self.condition_rows],actions=actions)
-            validate_rules([rule])
-            self.app.custom_rules[self.index]=rule
-            self.list.item(str(self.index),values=(tr('开') if rule["enabled"] else tr('关'),f"{self.index+1:02d}  {rule['name']}"))
-            self.dirty=False;self.message.set(tr('规则已保存 · 预览可检查命中结果。'))
-            self.app._save();self.app.advanced.queue_preview()
+        if not self.dirty:
             return True
+        self.message.set(tr('请保存或撤销规则草稿。草稿只用于试算。'))
+        return False
+
+    def preview_rules(self):
+        rules = list(self.app.custom_rules)
+        if self.dirty:
+            actions = {}
+            for key,(variable,choices) in self.action_vars.items():
+                raw = variable.get()
+                value = next((v for v in choices.values() if str(v)==raw),raw)
+                if value != "inherit":
+                    actions[key] = value
+            rule = dict(name=self.name.get().strip(),enabled=self.enabled.get(),match=self.match.get(),
+                        conditions=[r.data() for r in self.condition_rows],actions=actions)
+            rules[self.index:self.index+1] = [rule]
+        return validate_rules(rules)
+
+    def save_rule(self):
+        if self.app.busy or self.index is None:return
+        try:
+            self.app.custom_rules = list(self.preview_rules())
+            self.app._save()
+            self.reload(self.index)
+            self.app.advanced.queue_preview()
         except Exception as exc:
-            self.message.set(str(exc));return False
+            self.message.set(str(exc))
 
     def add(self,example=None):
         if self.app.busy or not self.commit_pending():return
         if len(self.app.custom_rules)>=100:self.message.set(tr('最多支持 100 条规则。'));return
         rule=copy.deepcopy(EXAMPLES[example]) if example in EXAMPLES else dict(name=tr('新规则'),enabled=True,match="all",conditions=[dict(field="format",op="is",value="aac")],actions=dict(format="mp3"))
-        self.app.custom_rules.append(rule);self.reload(len(self.app.custom_rules)-1);self.app._save();self.app.advanced.queue_preview()
+        self.reload(draft=rule)
 
     def remove(self):
         if self.app.busy or self.index is None:return
+        if self.draft is not None:return self.reload()
         del self.app.custom_rules[self.index]
         self.reload();self.app._save();self.app.advanced.queue_preview()
 
@@ -221,7 +238,7 @@ class RuleManager(ctk.CTkFrame):
         if self.app.busy or self.index is None or not self.commit_pending():return
         if len(self.app.custom_rules)>=100:return
         rule=copy.deepcopy(self.app.custom_rules[self.index]);rule["name"]=(rule["name"][:72]+tr(' 副本'))
-        self.app.custom_rules.insert(self.index+1,rule);self.reload(self.index+1);self.app._save()
+        self.reload(draft=rule)
 
     def set_busy(self,busy):
         for widget in walk(self):

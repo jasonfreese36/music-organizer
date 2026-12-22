@@ -37,6 +37,7 @@ def plan_audio(track,settings):
     s,rule=resolved_settings(track,settings)
     p=track.profile;dsd=p.codec.startswith("dsd")
     codec=s.lossless_format if p.lossless else (p.codec if s.lossy_format=="preserve" and p.codec in ("aac","mp3") else "aac" if s.lossy_format=="preserve" else s.lossy_format)
+    requested_codec = codec
     policy=device_policy(s)
     if policy:
         codec=("alac" if s.apple_quality=="lossless" else policy.encode_codec) if p.lossless else p.codec if source_can_copy(p,track.path,s) else policy.encode_codec
@@ -45,6 +46,8 @@ def plan_audio(track,settings):
     preserve=not p.lossless and p.codec==codec and not s.reencode_lossy
     if policy:preserve=not p.lossless and p.codec==codec and source_can_copy(p,track.path,s) and not s.reencode_lossy
     notes=[]
+    if policy and requested_codec != codec:
+        notes.append(tr("设备预设将 {0} 调整为 {1}").format(requested_codec.upper(),codec.upper()))
     rate=s.sacd_rate if dsd else p.rate
     channels=p.channels
     if not preserve:

@@ -16,7 +16,7 @@ GENERIC = {"music", "albums", "album", "singles", "single", "flac", "mp3", "aac"
            "recovered audio", "needs review", "audio", "tracks", "songs", "organized", "music organized"}
 
 
-def scan(root, tools, cancel, workers=4, emit=lambda *a: None,settings=None):
+def scan(root, tools, cancel, workers=4, emit=lambda *a: None,settings=None,cache_path=None):
     roots = source_roots(root)
     namespaces = {r:source_label(r) if len(roots)>1 else "" for r in roots}
     paths, skipped = [], []
@@ -43,6 +43,10 @@ def scan(root, tools, cancel, workers=4, emit=lambda *a: None,settings=None):
     keys=KeyStore(settings.platform_key_file if settings else "")
     for issue in keys.issues:emit("log",tr('密钥文件：')+issue)
 
+    from scan_cache import read_cache, save_cache, fingerprint, decode
+    cached = read_cache(cache_path, paths)
+    updates = []
+
     def inspect(path,root):
         cancel.check()
         ext = path.suffix.casefold()
@@ -54,7 +58,12 @@ def scan(root, tools, cancel, workers=4, emit=lambda *a: None,settings=None):
         crypto=probe_platform(path,family,keys) if family else {}
         if kind == "audio":
             try:
-                profile, tags, cover = read_audio(path, tools, cancel)
+                key = fingerprint(path,st)
+                try:
+                    profile,tags,cover = decode(cached[key])
+                except (KeyError,ValueError,TypeError):
+                    profile, tags, cover = read_audio(path, tools, cancel)
+                    if cache_path:updates.append((key,profile,tags,cover))
             except Cancelled:
                 raise
             except Exception as exc:
@@ -84,6 +93,7 @@ def scan(root, tools, cancel, workers=4, emit=lambda *a: None,settings=None):
                 future.cancel()
             raise
     items.sort(key=lambda i: (order[i.source_root],str(i.rel).casefold()))
+    save_cache(cache_path, updates)
     emit("inventory", items)
     return items, skipped
 

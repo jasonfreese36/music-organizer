@@ -44,7 +44,9 @@ Source files stay in place. The organized library is written to a separate desti
 
 ## Fast conversion, less repeated work
 
-**New in v1.5:** combine multiple source folders into one library with **Manage sources**, including cross-source deduplication and durable source records. **Advanced → Audio tuning** adds resampling filters, adjustable cutoff and DSD-to-PCM controls. [Audio tuning guide](docs/AUDIO_TUNING.md)
+**New in v2.0** · Scan first, then review the files, rules, output paths and estimated size before writing. Organize the full library, filtered results, one album or one track. Inspect failed items and retry them directly from the results page. New rules stay in draft until you save them.
+
+**Working with several drives?** Use **Manage sources** to order folders. Matching audio is verified before merging. Manual corrections are kept per source and release. For advanced conversion options see the [Audio tuning guide](docs/AUDIO_TUNING.md)
 
 - **Parallel processing:** configurable audio tasks and a separate decoding concurrency setting help use your CPU and storage effectively.
 - **Less re-encoding:** existing FLAC, MP3 and AAC can retain their audio payload when the selected settings allow it. A CUE image is decoded once before splitting.
@@ -58,7 +60,7 @@ The release EXE uses **GCC `-O3` + LTO** through Nuitka. Actual throughput depen
 1. **Download and open** [MusicOrganizer.exe](https://github.com/jasonfreese36/music-organizer/releases/latest/download/MusicOrganizer.exe). The first launch extracts bundled components.
 2. **Choose your folders.** Select a music source and a separate destination, then click **Read-only scan**. Use **Manage sources** to add folders from other drives.
 3. **Review the plan.** Inspect tracks, tags and covers. Use **Find tags and artwork** to compare releases or choose a local cover. Advanced settings are optional.
-4. **Click Organize.** Review the finished albums and `Needs Review/Review.csv`. Correct uncertain items and rerun to the same destination to update or complete them.
+4. **Choose your scope and click Review plan.** Check pending extractions, possible collisions and device adjustments. Start the run in this window, then review `Needs Review/Review.csv`. Correct uncertain items and rerun to the same destination to update or complete them.
 
 For English, choose **Advanced → Appearance → Interface language → English**, then save and restart. First launch uses the established v1.1 processing defaults; device presets and custom rules are opt-in.
 
@@ -112,7 +114,7 @@ Use **Advanced → Platform audio** to review support states, import local keys 
 
 ## A library for your player
 
-The default profile organizes a FLAC / MP3 / AAC library and archives DSD/SACD and CUE originals. **v1.4 also includes iPod and iPhone/iPad export presets** under **Advanced → Apple devices**.
+The default profile organizes a FLAC / MP3 / AAC library and archives DSD/SACD and CUE originals. Choose **iPod** or **iPhone / iPad** on the main page and adjust model and archive options under **Advanced → Apple devices**.
 
 | Preset | Newly encoded output | Compatibility limits |
 |---|---|---|
@@ -162,7 +164,7 @@ The first matching enabled rule wins. Existing MP3/AAC encoding is preserved by 
 <details>
 <summary>Other practical details</summary>
 
-The interactive preview shows up to 6,000 rows with filtering; processing covers all scanned files. Encrypted scans inspect containers, with final success determined during decoding and verification. Vinyl-rip classification requires explicit source/release labels; high sample rate alone is not proof of an LP source. DSD-to-PCM is a conversion: regular-library mode archives DSD/SACD, and Apple profiles offer a separate original archive.
+The library, plan and results use pages of 250 items. A search narrows the view. Choose **Filtered only** to limit the run. CUE sheets and linked audio stay together. Previews mark unresolved paths and do not download online matches. Disk estimates exclude archives, new covers and pending extractions. Encrypted scans inspect containers, with final success determined during decoding and verification. Vinyl-rip classification requires explicit source/release labels; high sample rate alone is not proof of an LP source. DSD-to-PCM is a conversion: regular-library mode archives DSD/SACD, and Apple profiles offer a separate original archive.
 
 </details>
 
@@ -225,7 +227,9 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), the retained license texts
 
 ## 快速处理，减少重复工作
 
-**v1.5 新增：**通过“**管理来源**”将多个磁盘、多个文件夹合并整理到同一曲库，跨来源校验去重并保留来源记录。“**高级设置 → 音频精调**”新增重采样滤波、可调 cutoff 和 DSD → PCM 参数。[音频精调说明](docs/AUDIO_TUNING.zh-CN.md)
+**v2.0 新增** · 写入前先看整理计划，核对处理范围、命中规则、目标路径和预计体积。可以整理全部文件、筛选结果、一张专辑或一首歌曲。失败文件可单独重试。新规则先存为草稿，点“保存规则”后才生效。
+
+**音乐分散在多个磁盘？** 在“管理来源”里调整文件夹顺序。程序会校验音频再合并，按来源和发行版本保存手动修订。专业转换参数见[音频精调说明](docs/AUDIO_TUNING.zh-CN.md)
 
 - **并行处理：**可调音频任务数量，并单独设置解密并发，适应 CPU 与磁盘能力。
 - **减少重编码：**设置允许时，已有 FLAC、MP3、AAC 可保留编码音频；CUE 整轨只解码一次再分轨。
@@ -239,7 +243,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), the retained license texts
 1. **下载并打开** [MusicOrganizer.exe](https://github.com/jasonfreese36/music-organizer/releases/latest/download/MusicOrganizer.exe)。首次启动会解压内置组件。
 2. **选择目录。**选音乐源文件夹和一个独立目标文件夹，点击“**只读扫描**”。可在“**管理来源**”中继续添加其他磁盘的文件夹。
 3. **检查预览。**查看音轨、标签与封面；通过“**查找封面与标签**”比较发行版本，也可指定本地图片。高级设置按需使用。
-4. **点击“开始整理”。**查看专辑和 `Needs Review/Review.csv`；修正不确定的项目后，重跑到同一目标库即可更新或补全。
+4. **选择处理范围，点击“检查整理计划”。** 核对待展开项目、同名冲突和设备限制，点击“开始整理”。完成后查看专辑和 `Needs Review/Review.csv`；修正不确定的项目后，重跑到同一目标库即可更新或补全。
 
 初次打开沿用 v1.1 的默认整理设置，自定义规则与设备预设按需启用。语言可在“**高级设置 → 外观 → 界面语言**”选择，保存并重启后生效。
 
@@ -293,7 +297,7 @@ Organized/
 
 ## 为你的播放器准备曲库
 
-默认模式整理为 FLAC / MP3 / AAC 曲库，并归档 DSD/SACD、CUE 等原件。**v1.4 也提供 iPod 与 iPhone/iPad 输出预设**，位于“**高级设置 → 苹果设备**”。
+默认模式整理为 FLAC / MP3 / AAC 曲库，并归档 DSD/SACD、CUE 等原件。首页可选择 **iPod 或 iPhone/iPad**，机型与归档选项位于“**高级设置 → 苹果设备**”。
 
 | 设备预设 | 新编码音轨 | 兼容限制 |
 |---|---|---|
@@ -343,7 +347,7 @@ Organized/
 <details>
 <summary>其他实际使用细节</summary>
 
-交互预览最多显示 6,000 行，可筛选；实际整理处理全部扫描文件。加密文件扫描检查容器信息，最终以解密和校验结果为准。LP rip 分类依靠明确的来源或发行标识，不凭高采样率推定。DSD 转 PCM 属于转换；常规曲库归档 DSD/SACD，苹果预设可选择独立归档原盘。
+曲库、计划和结果均可翻页，每页 250 项。搜索只改变显示范围，选择“仅筛选结果”才会限制执行范围。CUE 与关联整轨会一起处理。体积估算不含归档、新增封面与待展开项目。加密文件扫描检查容器信息，最终以解密和校验结果为准。LP rip 分类依靠明确的来源或发行标识，不凭高采样率推定。DSD 转 PCM 属于转换；常规曲库归档 DSD/SACD，苹果预设可选择独立归档原盘。
 
 </details>
 

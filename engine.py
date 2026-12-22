@@ -1,5 +1,7 @@
 from i18n import tr
 import contextlib
+import hashlib
+from planning import releases, order_tracks, output_path
 import json
 import os
 import shutil
@@ -58,11 +60,6 @@ def commit(temp, target):
         temp.unlink()
 
 
-def release_key(track):
-    return (str(track.source_group), match_name(track.tags.get("albumartist")),
-            match_name(track.tags.get("album")), year(track.tags.get("date")), normalize(track.variant))
-
-
 def track_key(tags):
     n, _ = number(tags.get("tracknumber"))
     d, _ = number(tags.get("discnumber"))
@@ -98,11 +95,15 @@ class Organizer:
         self.keys=KeyStore(settings.platform_key_file)
         self.platform_events=[]
         self.archived={}
+        self.claims = {}
+        self.artwork = {}
+
 
     def error(self, source, message, phase=tr('整理')):
         row = dict(source=str(source), phase=phase, error=str(message))
         if getattr(message,"code",None):row["code"]=message.code
         self.errors.append(row)
+        self.emit("track_error", row)
         self.emit("log", tr('{0}失败 · {1} · {2}').format(phase, source, str(message)[:400]))
         if self.journal:
             self.journal.put("error", source, phase=phase, error=str(message))
@@ -295,24 +296,22 @@ class Organizer:
                     tracks.append(infer_track(item))
                 else:
                     self.error(item.library_rel, item.error or tr('无有效音频'), tr('音频读取'))
+        valid = []
+        tracks.sort(key=lambda t: self.sources.index(t.source.source_root))
         for track in tracks:
             edits = self.overrides.get(track.edit_key, {})
             track.tags.update({k: v for k, v in edits.items() if v})
-            plan=plan_audio(track,self.settings)
+            try:
+                plan=plan_audio(track,self.settings)
+            except ValueError as exc:
+                self.error(track.source.library_rel, exc, tr('转换计划'))
+                continue
+            valid.append(track)
             if not track.profile.lossless and plan.mode=="encode":
                 track.issues.append(tr('{0} 有损重新编码为 {1}；原文件仍在源目录').format(track.profile.codec, plan.codec.upper()))
             if track.profile.codec.startswith("pcm_f") or track.profile.bits > 32:
                 track.issues.append(tr('浮点或超高位深转整数 PCM 可能量化；源文件保留，原盘按归档设置处理'))
-        compilation_groups = defaultdict(list)
-        for track in tracks:
-            compilation_groups[(str(track.source_group), match_name(track.tags.get("album")))].append(track)
-        for members in compilation_groups.values():
-            if (len({match_name(t.tags.get("artist")) for t in members}) > 1
-                    and not any(t.source.tags.get("albumartist") for t in members)
-                    and not self.overrides.get(members[0].edit_key, {}).get("albumartist")):
-                for track in members:
-                    track.tags["albumartist"] = "Various Artists"
-        return tracks
+        return valid
 
     def same(self, track, entry):
         record = entry.get("record", {})
@@ -411,6 +410,16 @@ class Organizer:
                 return alternate, {}
         raise ValueError(tr('同名版本过多，无法分配目录'))
 
+    def locked_fields(self, track):
+        keys = set(track.source.edits) | set(self.overrides.get(track.edit_key, {}))
+        if self.selections.get(track.edit_key, {}).get("metadata"):
+            keys.update(track.tags)
+        return keys
+
+    def metadata(self, track, cover):
+        return dict(tags=dict(track.tags), cover=hashlib.sha256(cover.data).hexdigest() if cover else "",
+                    id3=device_settings(self.settings).id3_version)
+
     def row(self, track, target, status, sha="", cover=None,folder=None):
         plan=plan_audio(track,self.settings)
         result = dict(source=str(track.source.library_rel), target=str(target.relative_to(self.dest)), status=status,
@@ -426,6 +435,13 @@ class Organizer:
         origins = [o for o in origins if (o.get("root"), o.get("id")) != (origin["root"], origin["id"])] + [origin]
         record = dict(tags=track.tags, variant=track.variant, audio_sha256=sha or prior.get("audio_sha256", ""),
                       origins=origins, transform=self.transform(track),folder=str((folder or target.parent).relative_to(self.dest)))
+        if status == "duplicate" and not sha:
+            record = dict(prior, origins=origins)
+        else:
+            record["metadata"] = self.metadata(track, cover)
+            record["file_sha256"] = (prior.get("file_sha256") if status == "unchanged" else bytes_hash(target, self.cancel))
+            locked = self.claims.get(target, ({}, set()))[1] | self.locked_fields(track)
+            self.claims[target] = (dict(track.tags), locked)
         self.index[result["target"]] = record
         if entry := self.by_path.get(target):
             entry["record"] = record
@@ -495,19 +511,27 @@ class Organizer:
 
     def group(self, tracks, pool, cover):
         cover=device_artwork(cover,self.settings)
-        tracks.sort(key=lambda t: (number(t.tags.get("discnumber"))[0], number(t.tags.get("tracknumber"))[0], str(t.path)))
+
         for track in tracks:
             track.tags.update({k: v for k, v in self.overrides.get(track.edit_key, {}).items() if v})
             track.tags.update(track.source.edits)
             if track.source.edits or self.overrides.get(track.edit_key):
                 track.metadata_source = tr('用户更正；') + track.metadata_source
+        multidisc = order_tracks(tracks)
         folder, matches = self.choose_folder(tracks)
         folder.mkdir(parents=True, exist_ok=True)
-        if cover and self.settings.write_cover_file and self.settings.output_profile=="library":
+        manual_art = any(self.cover_overrides.get(t.edit_key) or self.selections.get(t.edit_key, {}).get("cover") for t in tracks)
+        # Keep references to published files, not the entire library of image bytes.
+        if folder in self.artwork and (self.artwork[folder][1] or not manual_art):
+            from media import embedded_cover
+            first, manual_art = self.artwork[folder]
+            cover = embedded_cover(first) or cover
+        if cover and self.settings.write_cover_file and self.settings.output_profile == "library":
             cover_name = "cover.jpg" if cover.mime == "image/jpeg" else "cover.png"
-            write_atomic(at(self.dest, folder.relative_to(self.dest) / cover_name), cover.data)
-        discs = {number(t.tags.get("discnumber"))[0] or 1 for t in tracks}
-        multidisc = len(discs) > 1 or any(number(t.tags.get("discnumber"))[1] > 1 for t in tracks)
+            picture = at(self.dest, folder.relative_to(self.dest) / cover_name)
+            if not picture.is_file() or picture.read_bytes() != cover.data:
+                write_atomic(picture, cover.data)
+        first_row = len(self.rows)
         scheduled, duplicates, used = {}, [], {}
         for index, track in enumerate(tracks):
             self.cancel.check()
@@ -516,13 +540,38 @@ class Organizer:
             if not n:
                 track.issues.append(tr('缺少可确认的轨序，文件名前缀采用目录排序'))
                 n = index + 1
-            target=at(self.dest,folder.relative_to(self.dest)/track_relative(track,self.settings,plan_audio(track,self.settings),n,multidisc))
+            _, relative = output_path(track, self.settings, n, multidisc, folder.relative_to(self.dest))
+            target = at(self.dest, relative)
             if index in matches:
                 entry = matches[index]
                 try:
-                    converted=needs_render(track,entry,self.settings)
-                    sha = self.refresh_existing(track, entry, cover, target)
-                    self.row(track,entry["path"],"converted" if converted else "reused",sha,cover,folder)
+                    prior_path = entry["path"]
+                    duplicate = prior_path in self.claims
+                    if duplicate:
+                        prior, locked = self.claims[prior_path]
+                        merged = dict(prior)
+                        manual = self.locked_fields(track)
+                        for key, value in track.tags.items():
+                            if value and (not merged.get(key) or key in manual - locked):
+                                merged[key] = value
+                        track.tags = merged
+                        target = prior_path
+                    converted = needs_render(track, entry, self.settings)
+                    record = entry.get("record", {})
+                    if not duplicate and len(record.get("origins", [])) > 1:
+                        for key, value in record.get("metadata", {}).get("tags", {}).items():
+                            track.tags.setdefault(key, value)
+                    same_file = (not converted and target == prior_path
+                                 and record.get("metadata") == self.metadata(track, cover)
+                                 and record.get("file_sha256") == bytes_hash(prior_path, self.cancel))
+                    if same_file:
+                        track.source.check()
+                        sha = record["audio_sha256"]
+                        status = "unchanged"
+                    else:
+                        sha = self.refresh_existing(track, entry, cover, target)
+                        status = "converted" if converted else "moved" if target != prior_path else "updated"
+                    self.row(track,entry["path"],"duplicate" if duplicate else status,sha,cover,folder)
                 except Cancelled:
                     raise
                 except Exception as exc:
@@ -563,23 +612,31 @@ class Organizer:
             else:
                 self.error(track.source.library_rel, tr('重复源对应的输出未成功，重跑后可恢复'), tr('重复音轨'))
 
+        if cover and len(self.rows) > first_row:
+            self.artwork[folder] = (self.dest / self.rows[first_row]["target"], manual_art)
+
     def reports(self):
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         summary = dict(status=self.status, source=str(self.source), sources=[str(p) for p in self.sources], target=str(self.dest),
                        records_root=str(self.records_root),archive_root=str(self.archive_root) if self.archive_root else "",output_profile=self.settings.output_profile,
                        elapsed_seconds=round(time.monotonic()-self.started, 2),
                        written=sum(r["status"] == "written" for r in self.rows),
-                       reused=sum(r["status"] == "reused" for r in self.rows),
+                       reused=sum(r["status"] in ("unchanged","updated","moved") for r in self.rows),
+                       unchanged=sum(r["status"]=="unchanged" for r in self.rows),
+                       updated=sum(r["status"]=="updated" for r in self.rows),
+                       moved=sum(r["status"]=="moved" for r in self.rows),
+                       inputs=len(self.items),unique_outputs=len({r["target"] for r in self.rows}),
                        converted=sum(r["status"] == "converted" for r in self.rows),
                        duplicates=sum(r["status"] == "duplicate" for r in self.rows),
                        tracks_with_issues=sum(bool(r["issues"]) for r in self.rows), errors=len(self.errors),
                        ignored_other_files=sum(i.kind == "other" for i in self.items), settings=asdict(self.settings))
         summary.update(encrypted_decoded=sum(r["state"]=="decoded" for r in self.platform_events),encrypted_pending=sum(r["state"] not in ("decoded","disabled") for r in self.platform_events))
+        history = self.rows + [dict(source=e["source"],status="error",issues=e["phase"]+" · "+e["error"]) for e in self.errors]
         header = ["source", "target", "status", "title", "artist", "album", "variant", "metadata_source", "cover_source", "rule", "conversion", "issues", "audio_sha256"]
         for name, data in (("Index.json", json.dumps(self.index, ensure_ascii=False, indent=2).encode("utf-8")),
                            ("Latest Run.json", json.dumps(dict(summary=summary,tracks=self.rows,errors=self.errors,encrypted_files=self.platform_events),ensure_ascii=False,indent=2).encode("utf-8")),
                            ("Platform Audio.csv",csv_bytes(["source","platform","state","version","scheme","detail"],([r.get(k,"") for k in ("source","platform","state","version","scheme","detail")] for r in self.platform_events))),
-                           (f"Run {timestamp}.csv", csv_bytes(header, ([r.get(k, "") for k in header] for r in self.rows)))):
+                           (f"Run {timestamp}.csv", csv_bytes(header, ([r.get(k, "") for k in header] for r in history)))):
             write_atomic(at(self.records_root, Path(RECORDS, name)), data)
         issues = [[r["source"], r["target"], r["issues"]] for r in self.rows if r["issues"]]
         issues += [[r["source"], "", r["phase"]+"："+r["error"]] for r in self.errors]
@@ -610,11 +667,8 @@ class Organizer:
                     with tempfile.TemporaryDirectory(prefix="run-", dir=workroot) as folder:
                         self.scratch = Path(folder)
                         tracks = self.expand()
-                        groups = defaultdict(list)
-                        for track in tracks:
-                            groups[release_key(track)].append(track)
-                        self.emit("log", tr('整理 {0} 条音轨 / {1} 个专辑分组').format(len(tracks), len(groups)))
-                        ordered = list(groups.values())
+                        ordered = releases(tracks, self.overrides)
+                        self.emit("log", tr('整理 {0} 条音轨 / {1} 个专辑分组').format(len(tracks), len(ordered)))
                         with ThreadPoolExecutor(max_workers=self.settings.workers, thread_name_prefix="audio") as pool, ThreadPoolExecutor(max_workers=2, thread_name_prefix="catalog") as lookups:
                             pending = {}
                             for position in range(min(2, len(ordered))):
@@ -622,8 +676,8 @@ class Organizer:
                             for position, members in enumerate(ordered):
                                 index = position + 1
                                 self.cancel.check()
-                                self.emit("progress", (tr('整理专辑'), index-1, len(groups)))
-                                self.emit("log", tr('专辑 {0}/{1} · {2}').format(index, len(groups), members[0].tags['album']))
+                                self.emit("progress", (tr('整理专辑'), index-1, len(ordered)))
+                                self.emit("log", tr('专辑 {0}/{1} · {2}').format(index, len(ordered), members[0].tags['album']))
                                 try:
                                     cover = pending.pop(position).result()
                                     if position+2 < len(ordered):
@@ -633,7 +687,7 @@ class Organizer:
                                     raise
                                 except Exception as exc:
                                     for track in members:
-                                        self.error(track.source.rel, exc, tr('专辑整理'))
+                                        self.error(track.source.library_rel, exc, tr('专辑整理'))
                                     if position+2 < len(ordered) and position+2 not in pending:
                                         pending[position+2] = lookups.submit(self.catalog.enrich, ordered[position+2], self.cover_overrides, self.selections)
                         if self.settings.keep_sidecars:
